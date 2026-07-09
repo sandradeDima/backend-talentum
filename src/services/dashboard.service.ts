@@ -117,6 +117,10 @@ type DashboardResultsFetchResult = {
 };
 
 const toNumber = (value: unknown): number => {
+  if (value === null || value === undefined) {
+    return 0;
+  }
+
   if (typeof value === 'bigint') {
     return Number(value);
   }
@@ -128,6 +132,21 @@ const toNumber = (value: unknown): number => {
   if (typeof value === 'string') {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  if (typeof value === 'object') {
+    if ('toNumber' in value && typeof (value as any).toNumber === 'function') {
+      try {
+        const parsed = (value as any).toNumber();
+        return Number.isFinite(parsed) ? parsed : 0;
+      } catch (e) {
+        // ignore error
+      }
+    }
+    if ('toString' in value && typeof (value as any).toString === 'function') {
+      const parsed = Number((value as any).toString());
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
   }
 
   return 0;
