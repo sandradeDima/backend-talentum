@@ -9,6 +9,8 @@ import {
   Prisma
 } from '@prisma/client';
 import * as XLSX from 'xlsx';
+import * as ExcelJS from 'exceljs';
+
 import { env } from '../config/env';
 import type {
   CreateDashboardExportJobDto,
@@ -928,6 +930,105 @@ export class DashboardService {
     };
   }
 
+  
+  private async buildExcelWorkbook(
+    campaign: { name: string; slug: string; company: { name: string; slug: string } },
+    groupBy: string,
+    progress: any,
+    results: any,
+    rawResponsesRows: any[]
+  ): Promise<ExcelJS.Workbook> {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Talentum';
+    workbook.created = new Date();
+
+    const applyStylesToSheet = (ws: ExcelJS.Worksheet, jsonRows: any[]) => {
+      if (jsonRows.length === 0) return;
+      const headers = Object.keys(jsonRows[0]);
+      
+      ws.columns = headers.map((h) => ({
+        header: h,
+        key: h,
+        width: Math.max(15, h.length + 5)
+      }));
+
+      ws.addRows(jsonRows);
+
+      const headerRow = ws.getRow(1);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF2F75B5' }
+      };
+      headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+      
+      ws.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: 1, column: headers.length }
+      };
+    };
+
+    const addSheet = (data: any[], name: string) => {
+      if (data.length === 0) return;
+      const ws = workbook.addWorksheet(name);
+      applyStylesToSheet(ws, data);
+    };
+
+    const summaryRows = results.overall.map((row: any) => ({
+      Grupo: row.groupLabel,
+      ClaveGrupo: row.groupKey,
+      Respondentes: row.submittedRespondents,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const sectionRows = results.sections.map((row: any) => ({
+      Grupo: row.groupKey,
+      Seccion: row.sectionKey,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const questionRows = results.questions.map((row: any) => ({
+      Grupo: row.groupKey,
+      Seccion: row.sectionKey,
+      Pregunta: row.questionKey,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const metaRows = [
+      { Clave: 'Encuesta', Valor: campaign.name },
+      { Clave: 'Slug', Valor: campaign.slug },
+      { Clave: 'Empresa', Valor: campaign.company.name },
+      { Clave: 'Agrupación', Valor: groupBy },
+      { Clave: 'Umbral de anonimato', Valor: String(DASHBOARD_ANONYMITY_MIN_COUNT) },
+      { Clave: 'Grupos suprimidos por anonimato', Valor: String(progress.suppressedGroups) }
+    ];
+
+    const safeAddSheet = (data: any[], name: string, defaultHeaders: string[]) => {
+      if (data.length === 0) {
+        const emptyRow: any = {};
+        defaultHeaders.forEach(h => emptyRow[h] = '');
+        addSheet([emptyRow], name);
+      } else {
+        addSheet(data, name);
+      }
+    }
+
+    addSheet(metaRows, 'Información General');
+    safeAddSheet(summaryRows, 'Resumen General', ['Grupo', 'ClaveGrupo', 'Respondentes', 'RespuestasNumericas', 'Promedio']);
+    safeAddSheet(sectionRows, 'Promedios por Sección', ['Grupo', 'Seccion', 'RespuestasNumericas', 'Promedio']);
+    safeAddSheet(questionRows, 'Promedios por Pregunta', ['Grupo', 'Seccion', 'Pregunta', 'RespuestasNumericas', 'Promedio']);
+    
+    if (rawResponsesRows.length > 0) {
+      addSheet(rawResponsesRows, 'Respuestas Detalladas');
+    }
+
+    return workbook;
+  }
+
   private async generateAnonymizedExcelForJob(jobId: string) {
     const job = await prisma.dashboardExportJob.findUnique({
       where: {
@@ -975,90 +1076,20 @@ export class DashboardService {
       progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
     );
 
-    const workbook = XLSX.utils.book_new();
-
-    const applyStylesToSheet = (ws: any, jsonRows: any[]) => {
-      if (jsonRows.length === 0) return;
-      const headers = Object.keys(jsonRows[0]);
-      // Set reasonable column widths based on headers and generic data width
-      ws['!cols'] = headers.map((h) => ({ wch: Math.max(15, h.length + 2) }));
-    };
-
-    const addSheet = (data: any[], name: string) => {
-      const ws = XLSX.utils.json_to_sheet(data);
-      applyStylesToSheet(ws, data);
-      XLSX.utils.book_append_sheet(workbook, ws, name);
-    };
-
-    const summaryRows = results.overall.map((row) => ({
-      Grupo: row.groupLabel,
-      ClaveGrupo: row.groupKey,
-      Respondentes: row.submittedRespondents,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
-
-    const sectionRows = results.sections.map((row) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
-
-    const questionRows = results.questions.map((row) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      Pregunta: row.questionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
-
-    const metaRows = [
-      {
-        Clave: 'survey_slug',
-        Valor: job.surveyCampaign.slug
-      },
-      {
-        Clave: 'survey_name',
-        Valor: job.surveyCampaign.name
-      },
-      {
-        Clave: 'company_slug',
-        Valor: job.surveyCampaign.company.slug
-      },
-      {
-        Clave: 'company_name',
-        Valor: job.surveyCampaign.company.name
-      },
-      {
-        Clave: 'group_by',
-        Valor: job.groupBy
-      },
-      {
-        Clave: 'anonymity_min_count',
-        Valor: String(DASHBOARD_ANONYMITY_MIN_COUNT)
-      },
-      {
-        Clave: 'suppressed_groups',
-        Valor: String(progress.suppressedGroups)
-      }
-    ];
-
-    addSheet(metaRows, 'Meta');
-    addSheet(summaryRows, 'Resumen');
-    addSheet(sectionRows, 'PromediosSeccion');
-    addSheet(questionRows, 'PromediosPregunta');
-    
-    if (rawResponsesRows.length > 0) {
-      addSheet(rawResponsesRows, 'Respuestas');
-    }
+    const workbook = await this.buildExcelWorkbook(
+      job.surveyCampaign,
+      job.groupBy,
+      progress,
+      results,
+      rawResponsesRows
+    );
 
     const exportDir = ensureExportDir();
     const safeSlug = normalizeSlug(job.surveyCampaign.slug) || 'survey';
     const fileName = `dashboard-export-${safeSlug}-${Date.now()}-${randomUUID().slice(0, 8)}.xlsx`;
     const filePath = path.resolve(exportDir, fileName);
 
-    XLSX.writeFile(workbook, filePath, { compression: true });
+    await workbook.xlsx.writeFile(filePath);
 
     return {
       filePath,
@@ -1082,47 +1113,22 @@ export class DashboardService {
       progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
     );
 
-    const workbook = XLSX.utils.book_new();
+    const rawResponsesRows = await this.fetchRawResponsesRows(
+      campaign.id,
+      input.groupBy,
+      progress.eligibleGroupKeys,
+      progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
+    );
 
-    const summaryRows = results.overall.map((row) => ({
-      Grupo: row.groupLabel,
-      ClaveGrupo: row.groupKey,
-      Respondentes: row.submittedRespondents,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
+    const workbook = await this.buildExcelWorkbook(
+      campaign,
+      input.groupBy,
+      progress,
+      results,
+      rawResponsesRows
+    );
 
-    const sectionRows = results.sections.map((row) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
-
-    const questionRows = results.questions.map((row) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      Pregunta: row.questionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
-
-    const metaRows = [
-      { Clave: 'survey_slug', Valor: campaign.slug },
-      { Clave: 'survey_name', Valor: campaign.name },
-      { Clave: 'company_slug', Valor: campaign.company.slug },
-      { Clave: 'company_name', Valor: campaign.company.name },
-      { Clave: 'group_by', Valor: input.groupBy },
-      { Clave: 'anonymity_min_count', Valor: String(DASHBOARD_ANONYMITY_MIN_COUNT) },
-      { Clave: 'suppressed_groups', Valor: String(progress.suppressedGroups) }
-    ];
-
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(metaRows), 'Meta');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Resumen');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(sectionRows), 'PromediosSeccion');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(questionRows), 'PromediosPregunta');
-
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const safeSlug = normalizeSlug(campaign.slug) || 'encuesta';
     const fileName = `resultados-${safeSlug}-${input.groupBy.toLowerCase()}.xlsx`;
 
