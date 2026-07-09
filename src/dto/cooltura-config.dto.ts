@@ -58,4 +58,31 @@ export const upsertCoolturaConfigDtoSchema = z.object({
   paraguayEmail: nullableEmailSchema
 });
 
+export const sendCoolturaTestEmailDtoSchema = z.object({
+  to: optionalTrimmedStringSchema
+    .refine((value) => Boolean(value), 'Correo requerido')
+    .transform((value, ctx) => {
+      if (!value) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Correo requerido'
+        });
+        return z.NEVER;
+      }
+
+      const parsed = z.string().email().safeParse(value);
+
+      if (!parsed.success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Correo inválido'
+        });
+        return z.NEVER;
+      }
+
+      return value.toLowerCase();
+    })
+});
+
 export type UpsertCoolturaConfigDto = z.infer<typeof upsertCoolturaConfigDtoSchema>;
+export type SendCoolturaTestEmailDto = z.infer<typeof sendCoolturaTestEmailDtoSchema>;

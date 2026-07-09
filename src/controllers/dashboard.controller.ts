@@ -8,7 +8,8 @@ import {
   validateListDashboardExportJobsQuery,
   validateDashboardProgressQuery,
   validateDashboardResultsQuery,
-  validateRunDashboardExportWorker
+  validateRunDashboardExportWorker,
+  validateDashboardExportDirectQuery
 } from '../validators/dashboard.validator';
 
 export class DashboardController {
@@ -53,6 +54,17 @@ export class DashboardController {
     const params = validateDashboardExportJobParams(req.params);
     const result = await dashboardService.getDashboardExportJob(params.jobId, principal);
     res.status(200).json(successResponse('Estado de exportación obtenido', result));
+  }
+
+  async downloadExportDirect(req: Request, res: Response) {
+    const principal = this.getPrincipal(req);
+    const query = validateDashboardExportDirectQuery(req.query);
+    const file = await dashboardService.generateExportDirect(query, principal);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Length', file.buffer.length);
+    res.status(200).end(file.buffer);
   }
 
   async downloadExportJob(req: Request, res: Response) {

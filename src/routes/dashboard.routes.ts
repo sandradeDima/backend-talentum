@@ -35,6 +35,13 @@ dashboardRouter.get(
 );
 
 dashboardRouter.get(
+  '/results/export/download',
+  requireAuth,
+  requireRole(rolePolicy.adminAndClientAdmin),
+  asyncHandler(dashboardController.downloadExportDirect.bind(dashboardController))
+);
+
+dashboardRouter.get(
   '/results/export/:jobId',
   requireAuth,
   requireRole(rolePolicy.adminAndClientAdmin),

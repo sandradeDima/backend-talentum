@@ -83,4 +83,4 @@ export const supportConfigService = new SupportConfigService(
   companyRepository,
   auditLogRepository
 );
-export const coolturaConfigService = new CoolturaConfigService();
+export const coolturaConfigService = new CoolturaConfigService(mailService);

@@ -268,8 +268,8 @@ export class DashboardService {
         ${groupExpr.key} AS groupKey,
         ${groupExpr.label} AS groupLabel,
         COUNT(r.id) AS totalRespondents,
-        SUM(CASE WHEN sr.startedAt IS NOT NULL THEN 1 ELSE 0 END) AS startedRespondents,
-        SUM(CASE WHEN sr.submittedAt IS NOT NULL THEN 1 ELSE 0 END) AS submittedRespondents
+        SUM(CASE WHEN (sr.startedAt IS NOT NULL OR sr.status IN ('IN_PROGRESS', 'SUBMITTED')) THEN 1 ELSE 0 END) AS startedRespondents,
+        SUM(CASE WHEN (sr.submittedAt IS NOT NULL OR sr.status = 'SUBMITTED') THEN 1 ELSE 0 END) AS submittedRespondents
       FROM \`Respondent\` r
       INNER JOIN \`SurveyCampaign\` sc ON sc.id = r.surveyCampaignId
       INNER JOIN \`Company\` c ON c.id = sc.companyId
@@ -388,7 +388,7 @@ export class DashboardService {
       INNER JOIN \`SurveyCampaign\` sc ON sc.id = r.surveyCampaignId
       INNER JOIN \`Company\` c ON c.id = sc.companyId
       WHERE sa.surveyCampaignId = ${surveyCampaignId}
-        AND sr.submittedAt IS NOT NULL
+        AND (sr.submittedAt IS NOT NULL OR sr.status = 'SUBMITTED')
         AND r.isActive = true
         AND ${numericAnswerSql}
         ${groupFilterSql}
@@ -407,7 +407,7 @@ export class DashboardService {
       INNER JOIN \`SurveyCampaign\` sc ON sc.id = r.surveyCampaignId
       INNER JOIN \`Company\` c ON c.id = sc.companyId
       WHERE sa.surveyCampaignId = ${surveyCampaignId}
-        AND sr.submittedAt IS NOT NULL
+        AND (sr.submittedAt IS NOT NULL OR sr.status = 'SUBMITTED')
         AND r.isActive = true
         AND ${numericAnswerSql}
         ${groupFilterSql}
@@ -427,7 +427,7 @@ export class DashboardService {
       INNER JOIN \`SurveyCampaign\` sc ON sc.id = r.surveyCampaignId
       INNER JOIN \`Company\` c ON c.id = sc.companyId
       WHERE sa.surveyCampaignId = ${surveyCampaignId}
-        AND sr.submittedAt IS NOT NULL
+        AND (sr.submittedAt IS NOT NULL OR sr.status = 'SUBMITTED')
         AND r.isActive = true
         AND ${numericAnswerSql}
         ${groupFilterSql}
@@ -496,6 +496,9 @@ export class DashboardService {
       anonymityMinCount: DASHBOARD_ANONYMITY_MIN_COUNT,
       suppressedGroups: progress.suppressedGroups,
       aggregateVisible: progress.aggregateVisible,
+      // Temporary debug: always expose raw aggregate totals
+      debugAggregateTotals: progress.aggregateTotals,
+      debugNormalizedGroupCount: progress.rows.length + progress.suppressedGroups,
       totals: {
         totalRespondents: totals.totalRespondents,
         startedRespondents: totals.startedRespondents,
@@ -935,6 +938,73 @@ export class DashboardService {
     return {
       filePath,
       fileUrl: `/uploads/dashboard-exports/${fileName}`
+    };
+  }
+
+  async generateExportDirect(
+    input: { surveySlug: string; groupBy: DashboardGroupBy },
+    principal: SessionPrincipal
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: string }> {
+    this.assertCanReadReporting(principal);
+    const campaign = await this.resolveCampaignBySurveySlug(input.surveySlug, principal);
+    this.assertCampaignEnabled(campaign);
+
+    const progress = await this.fetchProgressRows(campaign.id, input.groupBy);
+    const results = await this.fetchResultsRows(
+      campaign.id,
+      input.groupBy,
+      progress.eligibleGroupKeys,
+      progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
+    );
+
+    const workbook = XLSX.utils.book_new();
+
+    const summaryRows = results.overall.map((row) => ({
+      Grupo: row.groupLabel,
+      ClaveGrupo: row.groupKey,
+      Respondentes: row.submittedRespondents,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const sectionRows = results.sections.map((row) => ({
+      Grupo: row.groupKey,
+      Seccion: row.sectionKey,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const questionRows = results.questions.map((row) => ({
+      Grupo: row.groupKey,
+      Seccion: row.sectionKey,
+      Pregunta: row.questionKey,
+      RespuestasNumericas: row.answerCount,
+      Promedio: row.averageScore
+    }));
+
+    const metaRows = [
+      { Clave: 'survey_slug', Valor: campaign.slug },
+      { Clave: 'survey_name', Valor: campaign.name },
+      { Clave: 'company_slug', Valor: campaign.company.slug },
+      { Clave: 'company_name', Valor: campaign.company.name },
+      { Clave: 'group_by', Valor: input.groupBy },
+      { Clave: 'anonymity_min_count', Valor: String(DASHBOARD_ANONYMITY_MIN_COUNT) },
+      { Clave: 'suppressed_groups', Valor: String(progress.suppressedGroups) }
+    ];
+
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(metaRows), 'Meta');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Resumen');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(sectionRows), 'PromediosSeccion');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(questionRows), 'PromediosPregunta');
+
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
+    const safeSlug = normalizeSlug(campaign.slug) || 'encuesta';
+    const fileName = `resultados-${safeSlug}-${input.groupBy.toLowerCase()}.xlsx`;
+
+    return {
+      buffer,
+      fileName,
+      mimeType: DASHBOARD_EXPORT_MIME_TYPE
     };
   }
 

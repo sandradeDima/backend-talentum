@@ -1,5 +1,8 @@
 import { AppError } from '../errors/appError';
-import { upsertCoolturaConfigDtoSchema } from '../dto/cooltura-config.dto';
+import {
+  sendCoolturaTestEmailDtoSchema,
+  upsertCoolturaConfigDtoSchema
+} from '../dto/cooltura-config.dto';
 
 const fieldLabels: Record<string, string> = {
   linkedinUrl: 'LinkedIn',
@@ -13,7 +16,8 @@ const fieldLabels: Record<string, string> = {
   boliviaEmail: 'Correo de Bolivia',
   paraguayDireccion: 'Dirección de Paraguay',
   paraguayTelefono: 'Teléfono de Paraguay',
-  paraguayEmail: 'Correo de Paraguay'
+  paraguayEmail: 'Correo de Paraguay',
+  to: 'Correo de prueba'
 };
 
 const formatFieldError = (field: string, message: string) => {
@@ -58,5 +62,21 @@ export const validateUpsertCoolturaConfig = (body: unknown) => {
       JSON.stringify(flattened)
     );
   }
+  return result.data;
+};
+
+export const validateSendCoolturaTestEmail = (body: unknown) => {
+  const result = sendCoolturaTestEmailDtoSchema.safeParse(body);
+
+  if (!result.success) {
+    const flattened = result.error.flatten();
+
+    throw new AppError(
+      buildValidationMessage(flattened.fieldErrors, flattened.formErrors),
+      400,
+      JSON.stringify(flattened)
+    );
+  }
+
   return result.data;
 };

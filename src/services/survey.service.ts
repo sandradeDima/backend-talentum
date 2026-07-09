@@ -738,21 +738,32 @@ export class SurveyService {
       );
     }
 
-    const startDatePassed = Date.now() >= campaign.startDate.getTime();
+    const now = Date.now();
+    const startDatePassed = now >= campaign.startDate.getTime();
+
+    if (now > campaign.endDate.getTime()) {
+      throw new AppError(
+        'La fecha del envío inicial quedó fuera de la ventana permitida.',
+        400,
+        'SURVEY_INITIAL_SEND_OUTSIDE_WINDOW'
+      );
+    }
 
     let scheduledAt: Date;
 
-    if (startDatePassed) {
-      // Retroactive activation: start date already passed, use it as the scheduled time
-      scheduledAt = campaign.startDate;
+    const parsed = parseDateTimeInput(input.scheduledAt);
+
+    if (!isValidDateValue(parsed)) {
+      throw new AppError('Fecha y hora de envío inválidas', 400, 'INVALID_SURVEY_SEND_SCHEDULE');
+    }
+
+    const requestedImmediateActivation =
+      startDatePassed && parsed.getTime() === campaign.startDate.getTime();
+
+    if (requestedImmediateActivation) {
+      scheduledAt = new Date(now);
     } else {
-      const parsed = parseDateTimeInput(input.scheduledAt);
-
-      if (!isValidDateValue(parsed)) {
-        throw new AppError('Fecha y hora de envío inválidas', 400, 'INVALID_SURVEY_SEND_SCHEDULE');
-      }
-
-      if (parsed.getTime() <= Date.now()) {
+      if (parsed.getTime() <= now) {
         throw new AppError(
           'El envío inicial debe programarse en una fecha y hora futura',
           400,
@@ -760,7 +771,15 @@ export class SurveyService {
         );
       }
 
-      if (parsed.getTime() > campaign.startDate.getTime()) {
+      if (parsed.getTime() > campaign.endDate.getTime()) {
+        throw new AppError(
+          'La fecha del envío inicial quedó fuera de la ventana permitida.',
+          400,
+          'SURVEY_INITIAL_SEND_OUTSIDE_WINDOW'
+        );
+      }
+
+      if (!startDatePassed && parsed.getTime() > campaign.startDate.getTime()) {
         throw new AppError(
           'El envío inicial debe programarse antes del inicio de la encuesta',
           400,

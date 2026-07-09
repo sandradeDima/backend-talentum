@@ -5,12 +5,14 @@ import {
   dashboardProgressQueryDtoSchema,
   dashboardResultsQueryDtoSchema,
   runDashboardExportWorkerDtoSchema,
+  dashboardExportDirectQueryDtoSchema,
   type CreateDashboardExportJobDto,
   type DashboardExportJobParamsDto,
   type ListDashboardExportJobsQueryDto,
   type DashboardProgressQueryDto,
   type DashboardResultsQueryDto,
-  type RunDashboardExportWorkerDto
+  type RunDashboardExportWorkerDto,
+  type DashboardExportDirectQueryDto
 } from '../dto/dashboard.dto';
 
 export const validateDashboardProgressQuery = (
@@ -47,4 +49,10 @@ export const validateRunDashboardExportWorker = (
   input: unknown
 ): RunDashboardExportWorkerDto => {
   return runDashboardExportWorkerDtoSchema.parse(input);
+};
+
+export const validateDashboardExportDirectQuery = (
+  input: unknown
+): DashboardExportDirectQueryDto => {
+  return dashboardExportDirectQueryDtoSchema.parse(input);
 };

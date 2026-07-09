@@ -2,7 +2,6 @@ export const buildSurveyReminderEmail = (params: {
   companyName: string;
   campaignName: string;
   accessCodeUrl: string;
-  accessCode: string;
 }) => {
   return {
     subject: `Recordatorio encuesta: ${params.campaignName}`,
@@ -13,7 +12,7 @@ export const buildSurveyReminderEmail = (params: {
       '',
       'Tu participación es muy importante en este proceso. Te invitamos a hacer clic en el enlace para empezar.',
       '',
-      `Código de acceso: ${params.accessCode}`,
+      'Contraseña: Coloca aqui tu numero de documento',
       `Ingresar aqui: ${params.accessCodeUrl}`
     ].join('\n'),
     html: `
@@ -25,7 +24,7 @@ export const buildSurveyReminderEmail = (params: {
         <p>
           Tu participación es muy importante en este proceso. Te invitamos a hacer clic en el enlace para empezar.
         </p>
-        <p><strong>Código de acceso</strong>: ${params.accessCode}</p>
+        <p><strong>Contraseña</strong>: Coloca aqui tu numero de documento</p>
         <p>
           <a href="${params.accessCodeUrl}" style="display:inline-block;padding:10px 16px;background:#1b8f6a;color:white;text-decoration:none;border-radius:6px">
             Ingresar aqui

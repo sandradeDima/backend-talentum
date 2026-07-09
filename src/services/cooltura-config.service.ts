@@ -1,8 +1,12 @@
 import { Role } from '@prisma/client';
-import type { UpsertCoolturaConfigDto } from '../dto/cooltura-config.dto';
+import type {
+  SendCoolturaTestEmailDto,
+  UpsertCoolturaConfigDto
+} from '../dto/cooltura-config.dto';
 import { AppError } from '../errors/appError';
 import { prisma } from '../lib/prisma';
 import type { SessionPrincipal } from '../types/auth';
+import { MailService } from './mail.service';
 
 const SINGLETON_ID = 'cooltura_global';
 
@@ -23,6 +27,8 @@ const configSelect = {
 } as const;
 
 export class CoolturaConfigService {
+  constructor(private readonly mailService: MailService) {}
+
   private assertAdmin(principal: SessionPrincipal) {
     if (principal.role !== Role.ADMIN) {
       throw new AppError(
@@ -62,6 +68,16 @@ export class CoolturaConfigService {
     });
 
     return config;
+  }
+
+  async sendTestEmail(input: SendCoolturaTestEmailDto, principal: SessionPrincipal) {
+    this.assertAdmin(principal);
+
+    return this.mailService.sendAdminTestEmail({
+      to: input.to,
+      requestedByName: principal.name,
+      requestedByEmail: principal.email
+    });
   }
 
   private emptyConfig() {

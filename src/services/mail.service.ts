@@ -6,6 +6,48 @@ import { buildSurveyInvitationEmail } from '../templates/surveyInvitationEmail';
 import { buildSurveyReminderEmail } from '../templates/surveyReminderEmail';
 
 export class MailService {
+  async sendAdminTestEmail(input: {
+    to: string;
+    requestedByName: string;
+    requestedByEmail: string;
+  }) {
+    const sentAt = new Date();
+    const subject = 'Correo de prueba Talentum';
+    const text = [
+      'Hola,',
+      '',
+      'Este es un correo de prueba enviado desde el panel de super admin de Talentum.',
+      '',
+      `Solicitado por: ${input.requestedByName} <${input.requestedByEmail}>`,
+      `Fecha: ${sentAt.toISOString()}`,
+      '',
+      'Si recibiste este mensaje, la configuración de envío está funcionando correctamente.'
+    ].join('\n');
+    const html = `
+      <div style="font-family:Arial,sans-serif;line-height:1.5;color:#1f2937">
+        <p>Hola,</p>
+        <p>Este es un correo de prueba enviado desde el panel de super admin de Talentum.</p>
+        <p><strong>Solicitado por:</strong> ${input.requestedByName} &lt;${input.requestedByEmail}&gt;</p>
+        <p><strong>Fecha:</strong> ${sentAt.toISOString()}</p>
+        <p>Si recibiste este mensaje, la configuración de envío está funcionando correctamente.</p>
+      </div>
+    `;
+
+    await mailer.sendMail({
+      from: env.SMTP_FROM,
+      to: input.to,
+      subject,
+      text,
+      html
+    });
+
+    return {
+      to: input.to,
+      subject,
+      sentAt
+    };
+  }
+
   async sendInvitationEmail(input: {
     to: string;
     companyName: string;
@@ -76,8 +118,7 @@ export class MailService {
     const template = buildSurveyInvitationEmail({
       companyName: input.companyName,
       campaignName: input.campaignName,
-      accessCodeUrl,
-      accessCode: input.accessCode
+      accessCodeUrl
     });
 
     await mailer.sendMail({
@@ -105,8 +146,7 @@ export class MailService {
     const template = buildSurveyReminderEmail({
       companyName: input.companyName,
       campaignName: input.campaignName,
-      accessCodeUrl,
-      accessCode: input.accessCode
+      accessCodeUrl
     });
 
     await mailer.sendMail({

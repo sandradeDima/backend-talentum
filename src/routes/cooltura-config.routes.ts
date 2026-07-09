@@ -20,4 +20,11 @@ coolturaConfigRouter.put(
   asyncHandler(coolturaConfigController.upsert.bind(coolturaConfigController))
 );
 
+coolturaConfigRouter.post(
+  '/test-email',
+  requireAuth,
+  requireRole([Role.ADMIN]),
+  asyncHandler(coolturaConfigController.sendTestEmail.bind(coolturaConfigController))
+);
+
 export { coolturaConfigRouter };
