@@ -477,6 +477,104 @@ export class DashboardService {
     };
   }
 
+  private async fetchRawResponsesRows(
+    surveyCampaignId: string,
+    groupBy: DashboardGroupBy,
+    eligibleGroupKeys: Set<string>,
+    aggregateFallbackLabel: string | null
+  ) {
+    if (eligibleGroupKeys.size === 0 && !aggregateFallbackLabel) {
+      return [];
+    }
+
+    const useAggregateFallback = eligibleGroupKeys.size === 0 && Boolean(aggregateFallbackLabel);
+    
+    const allRespondents = await prisma.respondent.findMany({
+      where: {
+        surveyCampaignId,
+        isActive: true,
+        response: {
+          OR: [
+            { status: 'SUBMITTED' },
+            { submittedAt: { not: null } }
+          ]
+        }
+      },
+      include: {
+        company: true,
+        response: {
+          include: {
+            answers: true
+          }
+        }
+      }
+    });
+
+    const exportRows: any[] = [];
+
+    const getGroupKey = (r: any, gb: DashboardGroupBy) => {
+      let rawKey: string | null = null;
+      if (gb === DashboardGroupBy.COMPANY) rawKey = r.company.slug;
+      else if (gb === DashboardGroupBy.GERENCIA) rawKey = r.gerencia || 'SIN_GERENCIA';
+      else rawKey = r.centro || 'SIN_CENTRO';
+      return toNullableString(rawKey) ?? 'SIN_GRUPO';
+    };
+
+    for (const r of allRespondents) {
+      const groupKey = getGroupKey(r, groupBy);
+      const isEligible = useAggregateFallback || eligibleGroupKeys.has(groupKey);
+
+      if (!isEligible) continue;
+
+      const metadata = (r.metadata as Record<string, any>) || {};
+      const cleanMetadata: Record<string, any> = {};
+
+      for (const [k, v] of Object.entries(metadata)) {
+        const lowerK = k.toLowerCase();
+        if (['name', 'nombre', 'email', 'correo', 'rut', 'dni', 'identificacion', 'identificación', 'telefono', 'phone'].includes(lowerK)) {
+          continue;
+        }
+
+        if (lowerK === 'age' || lowerK === 'edad') {
+          const age = Number(v);
+          if (!isNaN(age)) {
+            if (age < 18) cleanMetadata[k] = '< 18';
+            else if (age <= 25) cleanMetadata[k] = '18 - 25';
+            else if (age <= 35) cleanMetadata[k] = '26 - 35';
+            else if (age <= 45) cleanMetadata[k] = '36 - 45';
+            else if (age <= 55) cleanMetadata[k] = '46 - 55';
+            else cleanMetadata[k] = '56+';
+          } else {
+            cleanMetadata[k] = v;
+          }
+        } else {
+          cleanMetadata[k] = v;
+        }
+      }
+
+      const row: any = {
+        Grupo: useAggregateFallback ? aggregateFallbackLabel : groupKey,
+        Gerencia: r.gerencia || 'N/A',
+        Centro: r.centro || 'N/A',
+        ...cleanMetadata
+      };
+
+      if (r.response && r.response.answers) {
+        for (const a of r.response.answers) {
+          let val = a.value;
+          if (typeof val === 'object' && val !== null) {
+            val = JSON.stringify(val);
+          }
+          row[a.questionKey] = val;
+        }
+      }
+
+      exportRows.push(row);
+    }
+
+    return exportRows;
+  }
+
   async getDashboardProgress(query: DashboardProgressQueryDto, principal: SessionPrincipal) {
     this.assertCanReadReporting(principal);
     const campaign = await this.resolveCampaignBySurveySlug(query.surveySlug, principal);
@@ -870,7 +968,27 @@ export class DashboardService {
       progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
     );
 
+    const rawResponsesRows = await this.fetchRawResponsesRows(
+      job.surveyCampaign.id,
+      job.groupBy,
+      progress.eligibleGroupKeys,
+      progress.rows.length === 0 && progress.aggregateVisible ? 'Total campaña' : null
+    );
+
     const workbook = XLSX.utils.book_new();
+
+    const applyStylesToSheet = (ws: any, jsonRows: any[]) => {
+      if (jsonRows.length === 0) return;
+      const headers = Object.keys(jsonRows[0]);
+      // Set reasonable column widths based on headers and generic data width
+      ws['!cols'] = headers.map((h) => ({ wch: Math.max(15, h.length + 2) }));
+    };
+
+    const addSheet = (data: any[], name: string) => {
+      const ws = XLSX.utils.json_to_sheet(data);
+      applyStylesToSheet(ws, data);
+      XLSX.utils.book_append_sheet(workbook, ws, name);
+    };
 
     const summaryRows = results.overall.map((row) => ({
       Grupo: row.groupLabel,
@@ -926,26 +1044,14 @@ export class DashboardService {
       }
     ];
 
-    XLSX.utils.book_append_sheet(
-      workbook,
-      XLSX.utils.json_to_sheet(metaRows),
-      'Meta'
-    );
-    XLSX.utils.book_append_sheet(
-      workbook,
-      XLSX.utils.json_to_sheet(summaryRows),
-      'Resumen'
-    );
-    XLSX.utils.book_append_sheet(
-      workbook,
-      XLSX.utils.json_to_sheet(sectionRows),
-      'PromediosSeccion'
-    );
-    XLSX.utils.book_append_sheet(
-      workbook,
-      XLSX.utils.json_to_sheet(questionRows),
-      'PromediosPregunta'
-    );
+    addSheet(metaRows, 'Meta');
+    addSheet(summaryRows, 'Resumen');
+    addSheet(sectionRows, 'PromediosSeccion');
+    addSheet(questionRows, 'PromediosPregunta');
+    
+    if (rawResponsesRows.length > 0) {
+      addSheet(rawResponsesRows, 'Respuestas');
+    }
 
     const exportDir = ensureExportDir();
     const safeSlug = normalizeSlug(job.surveyCampaign.slug) || 'survey';
