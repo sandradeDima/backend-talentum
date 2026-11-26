@@ -8,7 +8,6 @@ import {
   SurveyCampaignStatus,
   Prisma
 } from '@prisma/client';
-import * as XLSX from 'xlsx';
 import * as ExcelJS from 'exceljs';
 
 import { env } from '../config/env';
@@ -23,17 +22,32 @@ import { prisma } from '../lib/prisma';
 import { assertPrincipalRole, rolePolicy } from '../lib/role-policy';
 import type { SessionPrincipal } from '../types/auth';
 import { normalizeSlug } from '../utils/slug';
+import { addReportSheet, metadataLabel, questionLabel, sectionLabel } from './dashboard-workbook';
 
 const DASHBOARD_ANONYMITY_MIN_COUNT = env.DASHBOARD_ANONYMITY_MIN_COUNT;
+const OPEN_RESPONSE_QUESTION_KEY = 'final_open';
 const DASHBOARD_EXPORT_SUPPORTED_FORMATS = ['XLSX'] as const;
 const DASHBOARD_EXPORT_FORMAT = DASHBOARD_EXPORT_SUPPORTED_FORMATS[0];
 const DASHBOARD_EXPORT_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
+const campaignQuestionSelect = {
+  leaderQuestions: true,
+  teamQuestions: true,
+  organizationQuestions: true,
+  finalNpsQuestion: true,
+  finalOpenQuestion: true
+} as const;
+
 type CampaignScope = {
   id: string;
   slug: string;
   name: string;
+  leaderQuestions: Prisma.JsonValue;
+  teamQuestions: Prisma.JsonValue;
+  organizationQuestions: Prisma.JsonValue;
+  finalNpsQuestion: string;
+  finalOpenQuestion: string;
   status: SurveyCampaignStatus;
   startDate: Date;
   endDate: Date;
@@ -163,7 +177,7 @@ const toNullableString = (value: string | null | undefined): string | null => {
   return normalized.length > 0 ? normalized : null;
 };
 
-const numericAnswerSql = Prisma.sql`(
+const numericAnswerSql = Prisma.sql`sa.questionKey <> ${OPEN_RESPONSE_QUESTION_KEY} AND (
   JSON_TYPE(sa.value) IN ('INTEGER', 'DOUBLE')
   OR (
     JSON_TYPE(sa.value) = 'STRING'
@@ -255,6 +269,7 @@ export class DashboardService {
         id: true,
         slug: true,
         name: true,
+        ...campaignQuestionSelect,
         status: true,
         startDate: true,
         endDate: true,
@@ -506,15 +521,17 @@ export class DashboardService {
         company: true,
         response: {
           include: {
-            answers: true
+            answers: {
+              where: { questionKey: { not: OPEN_RESPONSE_QUESTION_KEY } }
+            }
           }
         }
       }
     });
 
-    const exportRows: any[] = [];
+    const exportRows: Record<string, ExcelJS.CellValue>[] = [];
 
-    const getGroupKey = (r: any, gb: DashboardGroupBy) => {
+    const getGroupKey = (r: (typeof allRespondents)[number], gb: DashboardGroupBy) => {
       let rawKey: string | null = null;
       if (gb === DashboardGroupBy.COMPANY) rawKey = r.company.slug;
       else if (gb === DashboardGroupBy.GERENCIA) rawKey = r.gerencia || 'SIN_GERENCIA';
@@ -528,8 +545,14 @@ export class DashboardService {
 
       if (!isEligible) continue;
 
-      const metadata = (r.metadata as Record<string, any>) || {};
-      const cleanMetadata: Record<string, any> = {};
+      const metadata = r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata)
+        ? r.metadata
+        : {};
+      const row: Record<string, ExcelJS.CellValue> = {
+        Grupo: useAggregateFallback ? aggregateFallbackLabel : groupKey,
+        Gerencia: r.gerencia || 'Sin gerencia',
+        Centro: r.centro || 'Sin centro'
+      };
 
       for (const [k, v] of Object.entries(metadata)) {
         const lowerK = k.toLowerCase();
@@ -537,38 +560,26 @@ export class DashboardService {
           continue;
         }
 
+        const key = `metadata:${k}`;
+        const value = v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
         if (lowerK === 'age' || lowerK === 'edad') {
           const age = Number(v);
           if (!isNaN(age)) {
-            if (age < 18) cleanMetadata[k] = '< 18';
-            else if (age <= 25) cleanMetadata[k] = '18 - 25';
-            else if (age <= 35) cleanMetadata[k] = '26 - 35';
-            else if (age <= 45) cleanMetadata[k] = '36 - 45';
-            else if (age <= 55) cleanMetadata[k] = '46 - 55';
-            else cleanMetadata[k] = '56+';
-          } else {
-            cleanMetadata[k] = v;
+            if (age < 18) row[key] = '< 18';
+            else if (age <= 25) row[key] = '18 - 25';
+            else if (age <= 35) row[key] = '26 - 35';
+            else if (age <= 45) row[key] = '36 - 45';
+            else if (age <= 55) row[key] = '46 - 55';
+            else row[key] = '56+';
+            continue;
           }
-        } else {
-          cleanMetadata[k] = v;
         }
+        row[key] = value;
       }
 
-      const row: any = {
-        Grupo: useAggregateFallback ? aggregateFallbackLabel : groupKey,
-        Gerencia: r.gerencia || 'N/A',
-        Centro: r.centro || 'N/A',
-        ...cleanMetadata
-      };
-
-      if (r.response && r.response.answers) {
-        for (const a of r.response.answers) {
-          let val = a.value;
-          if (typeof val === 'object' && val !== null) {
-            val = JSON.stringify(val);
-          }
-          row[a.questionKey] = val;
-        }
+      for (const { questionKey, value } of r.response?.answers ?? []) {
+        row[`answer:${questionKey}`] =
+          value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
       }
 
       exportRows.push(row);
@@ -932,98 +943,149 @@ export class DashboardService {
 
   
   private async buildExcelWorkbook(
-    campaign: { name: string; slug: string; company: { name: string; slug: string } },
-    groupBy: string,
-    progress: any,
-    results: any,
-    rawResponsesRows: any[]
+    campaign: CampaignScope,
+    groupBy: DashboardGroupBy,
+    progress: DashboardProgressFetchResult,
+    results: DashboardResultsFetchResult,
+    rawResponsesRows: Record<string, ExcelJS.CellValue>[]
   ): Promise<ExcelJS.Workbook> {
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Talentum';
     workbook.created = new Date();
 
-    const applyStylesToSheet = (ws: ExcelJS.Worksheet, jsonRows: any[]) => {
-      if (jsonRows.length === 0) return;
-      const headers = Object.keys(jsonRows[0]);
-      
-      ws.columns = headers.map((h) => ({
-        header: h,
-        key: h,
-        width: Math.max(15, h.length + 5)
-      }));
-
-      ws.addRows(jsonRows);
-
-      const headerRow = ws.getRow(1);
-      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      headerRow.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF2F75B5' }
-      };
-      headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
-      
-      ws.autoFilter = {
-        from: { row: 1, column: 1 },
-        to: { row: 1, column: headers.length }
-      };
+    const groupLabels: Record<DashboardGroupBy, string> = {
+      COMPANY: 'Empresa',
+      GERENCIA: 'Gerencia',
+      CENTRO: 'Centro de trabajo'
     };
+    const groupNames = new Map(progress.rows.map((row) => [row.groupKey, row.groupLabel]));
+    const groupName = (key: string) => groupNames.get(key) ?? key;
+    const questionPrompts = new Map<string, string>();
+    for (const [section, prompts] of [
+      ['leader', campaign.leaderQuestions],
+      ['team', campaign.teamQuestions],
+      ['organization', campaign.organizationQuestions]
+    ] as const) {
+      if (!Array.isArray(prompts)) continue;
+      prompts.forEach((prompt, index) => {
+        if (typeof prompt === 'string') questionPrompts.set(`${section}_q${index + 1}`, prompt);
+      });
+    }
+    questionPrompts.set('final_nps', campaign.finalNpsQuestion);
 
-    const addSheet = (data: any[], name: string) => {
-      if (data.length === 0) return;
-      const ws = workbook.addWorksheet(name);
-      applyStylesToSheet(ws, data);
-    };
+    const groupColumn = { label: 'Grupo', width: 27 };
+    const sectionColumn = { label: 'Sección', width: 20 };
+    const countColumn = { label: 'Respuestas numéricas', width: 23, format: '#,##0' };
+    const averageColumn = { label: 'Puntuación media', width: 20, format: '0.00' };
+    const emptyResults = 'No hay resultados numéricos disponibles para esta agrupación.';
 
-    const summaryRows = results.overall.map((row: any) => ({
-      Grupo: row.groupLabel,
-      ClaveGrupo: row.groupKey,
-      Respondentes: row.submittedRespondents,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
+    addReportSheet(workbook, 'Información General', 'Campaña y criterios de anonimato', [
+      { label: 'Indicador', width: 41 },
+      { label: 'Valor', width: 57 }
+    ], [
+      ['Encuesta', campaign.name],
+      ['Código de la encuesta', campaign.slug],
+      ['Empresa', campaign.company.name],
+      ['Agrupación', groupLabels[groupBy]],
+      ['Mínimo de respuestas para mostrar un grupo', DASHBOARD_ANONYMITY_MIN_COUNT],
+      ['Grupos ocultos por anonimato', progress.suppressedGroups],
+      ['Respuestas abiertas', progress.aggregateVisible
+        ? 'Consulte la hoja Respuestas Abiertas'
+        : 'Ocultas por el umbral de anonimato de la campaña']
+    ]);
 
-    const sectionRows = results.sections.map((row: any) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
+    addReportSheet(workbook, 'Resumen General',
+      results.overall.length ? `${campaign.name} · Agrupación por ${groupLabels[groupBy].toLowerCase()}` : emptyResults,
+      [groupColumn, { label: 'Código del grupo', width: 26 },
+        { label: 'Personas que respondieron', width: 28, format: '#,##0' }, countColumn, averageColumn],
+      results.overall.map((row) => [
+        row.groupLabel, row.groupKey, row.submittedRespondents, row.answerCount, row.averageScore
+      ])
+    );
 
-    const questionRows = results.questions.map((row: any) => ({
-      Grupo: row.groupKey,
-      Seccion: row.sectionKey,
-      Pregunta: row.questionKey,
-      RespuestasNumericas: row.answerCount,
-      Promedio: row.averageScore
-    }));
+    addReportSheet(workbook, 'Promedios por Sección',
+      results.sections.length ? 'Puntuaciones agrupadas por bloque de la encuesta.' : emptyResults,
+      [groupColumn, sectionColumn, countColumn, averageColumn],
+      results.sections.map((row) => [
+        groupName(row.groupKey), sectionLabel(row.sectionKey), row.answerCount, row.averageScore
+      ])
+    );
 
-    const metaRows = [
-      { Clave: 'Encuesta', Valor: campaign.name },
-      { Clave: 'Slug', Valor: campaign.slug },
-      { Clave: 'Empresa', Valor: campaign.company.name },
-      { Clave: 'Agrupación', Valor: groupBy },
-      { Clave: 'Umbral de anonimato', Valor: String(DASHBOARD_ANONYMITY_MIN_COUNT) },
-      { Clave: 'Grupos suprimidos por anonimato', Valor: String(progress.suppressedGroups) }
-    ];
+    addReportSheet(workbook, 'Promedios por Pregunta',
+      results.questions.length ? 'Escala de 1 a 5. La pregunta de recomendación usa una escala de 1 a 10.' : emptyResults,
+      [groupColumn, sectionColumn, { label: 'Pregunta', width: 64 }, countColumn, averageColumn],
+      results.questions.map((row, index) => [
+        groupName(row.groupKey),
+        sectionLabel(row.sectionKey),
+        questionPrompts.get(row.questionKey) ?? questionLabel(row.questionKey, `Pregunta ${index + 1}`),
+        row.answerCount,
+        row.averageScore
+      ])
+    );
 
-    const safeAddSheet = (data: any[], name: string, defaultHeaders: string[]) => {
-      if (data.length === 0) {
-        const emptyRow: any = {};
-        defaultHeaders.forEach(h => emptyRow[h] = '');
-        addSheet([emptyRow], name);
-      } else {
-        addSheet(data, name);
-      }
+    if (rawResponsesRows.length > 0) {
+      const keys = [...new Set(rawResponsesRows.flatMap((row) => Object.keys(row)))];
+      const metadataKeys = keys.filter((key) => key.startsWith('metadata:'));
+      const answerKeys = keys.filter((key) => key.startsWith('answer:'));
+      const questionOrder = new Map([...questionPrompts.keys()].map((key, index) => [`answer:${key}`, index]));
+      answerKeys.sort((left, right) =>
+        (questionOrder.get(left) ?? Infinity) - (questionOrder.get(right) ?? Infinity)
+        || left.localeCompare(right, 'es', { numeric: true })
+      );
+
+      const detailColumns = [
+        { ...groupColumn, key: 'Grupo' },
+        { label: 'Gerencia', key: 'Gerencia', width: 23 },
+        { label: 'Centro de trabajo', key: 'Centro', width: 23 },
+        ...metadataKeys.map((key, index) => {
+          const source = key.slice('metadata:'.length);
+          return { key, label: metadataLabel(source, index + 1), width: 22, note: `Campo de origen: ${source}` };
+        }),
+        ...answerKeys.map((key, index) => {
+          const question = key.slice('answer:'.length);
+          return {
+            key,
+            label: questionLabel(question, `Pregunta adicional ${index + 1}`),
+            width: 24,
+            note: questionPrompts.get(question)
+          };
+        })
+      ];
+      addReportSheet(workbook, 'Respuestas Detalladas',
+        'Pase el cursor sobre el encabezado de una pregunta para ver su enunciado.',
+        detailColumns,
+        rawResponsesRows.map((row) => detailColumns.map(({ key }) => key === 'Grupo'
+          ? groupName(String(row[key]))
+          : row[key])),
+        3
+      );
     }
 
-    addSheet(metaRows, 'Información General');
-    safeAddSheet(summaryRows, 'Resumen General', ['Grupo', 'ClaveGrupo', 'Respondentes', 'RespuestasNumericas', 'Promedio']);
-    safeAddSheet(sectionRows, 'Promedios por Sección', ['Grupo', 'Seccion', 'RespuestasNumericas', 'Promedio']);
-    safeAddSheet(questionRows, 'Promedios por Pregunta', ['Grupo', 'Seccion', 'Pregunta', 'RespuestasNumericas', 'Promedio']);
-    
-    if (rawResponsesRows.length > 0) {
-      addSheet(rawResponsesRows, 'Respuestas Detalladas');
+    if (progress.aggregateVisible) {
+      // Use the same campaign-wide pool for every grouping so exports cannot isolate comments by group.
+      const answers = await prisma.surveyAnswer.findMany({
+        where: {
+          surveyCampaignId: campaign.id,
+          questionKey: OPEN_RESPONSE_QUESTION_KEY,
+          surveyResponse: {
+            respondent: { isActive: true },
+            OR: [{ status: 'SUBMITTED' }, { submittedAt: { not: null } }]
+          }
+        },
+        select: { value: true }
+      });
+      const comments = answers
+        .flatMap(({ value }) => {
+          const comment = typeof value === 'string' ? value.trim() : '';
+          return comment ? [comment] : [];
+        })
+        .sort();
+      addReportSheet(workbook, 'Respuestas Abiertas',
+        comments.length ? 'Comentarios del total de la campaña, en orden alfabético.'
+          : 'No se registraron comentarios para esta pregunta.',
+        [{ label: 'Pregunta', width: 54 }, { label: 'Comentario', width: 76 }],
+        (comments.length ? comments : [null]).map((comment) => [campaign.finalOpenQuestion, comment])
+      );
     }
 
     return workbook;
@@ -1042,6 +1104,7 @@ export class DashboardService {
             id: true,
             slug: true,
             name: true,
+            ...campaignQuestionSelect,
             status: true,
             startDate: true,
             endDate: true,
